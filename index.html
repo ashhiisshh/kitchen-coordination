@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Pooja Bakery Kitchen Coordination</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Segoe UI', system-ui, sans-serif; background: #f5f2ee; color: #2c2c2c; }
+  button { font-family: inherit; cursor: pointer; }
+  input, select, textarea { font-family: inherit; }
+  #flash { display:none; position:fixed; top:0; left:0; right:0; color:#fff; text-align:center; padding:8px; font-size:13px; font-weight:600; z-index:999; }
+</style>
+</head>
+<body>
+<div id="flash"></div>
+<div id="root"></div>
+
+<script type="module">
+import { initializeApp }                              from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import { getFirestore, collection, getDocs, setDoc, deleteDoc, doc } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+// ── Firebase config ───────────────────────────────────────────────────────────
+const app = initializeApp({
+  apiKey:            "AIzaSyCF7h4R9Ca4rVIO4vOfhVN6sPm1y7Cn4Rc",
+  authDomain:        "poojabakery-kitchen.firebaseapp.com",
+  projectId:         "poojabakery-kitchen",
+  storageBucket:     "poojabakery-kitchen.firebasestorage.app",
+  messagingSenderId: "785806140666",
+  appId:             "1:785806140666:web:98ca447a4c98b9abe45543"
+});
+const db = getFirestore(app);
+// ─────────────────────────────────────────────────────────────────────────────
+
+const TODAY = new Date().toISOString().split("T")[0];
+
+const PROFILES = [
+  { id:"ash",    name:"Ash",       role:"Magician",         icon:"🪄",  color:"#2a4d7a", bg:"#eef3fb", isCommander:true  },
+  { id:"naveen", name:"Naveen",    role:"Coordinator",      icon:"📋",  color:"#6b3a7a", bg:"#f3eefb", isCommander:true  },
+  { id:"chef",   name:"Head Chef", role:"R&D / Production", icon:"👩‍🍳", color:"#3a6b3a", bg:"#eefbf3", isCommander:false },
+  { id:"bhuvan", name:"Bhuvan",    role:"Coordinator",      icon:"📋",  color:"#7a5a2a", bg:"#fbf5ee", isCommander:false },
+  { id:"jogi",   name:"Jogi",      role:"Store Manager",    icon:"🏪",  color:"#2a6b6b", bg:"#eefbfb", isCommander:false },
+];
+
+const STATUSES = [
+  { value:"pending",     label:"Pending",           color:"#d4a843", bg:"#fdf5e0" },
+  { value:"in_progress", label:"In Progress",        color:"#2a7fc1", bg:"#e8f3fc" },
+  { value:"done",        label:"Done ✓",             color:"#2e9e5b", bg:"#e8f7ee" },
+  { value:"blocked",     label:"Blocked",            color:"#d44a3a", bg:"#fdecea" },
+  { value:"modified",    label:"Modified / New Dev", color:"#7b4fc9", bg:"#f2ecfc" },
+];
+
+const prof  = id  => PROFILES.find(p => p.id  === id)  || PROFILES[0];
+const stat  = val => STATUSES.find(s => s.value === val) || STATUSES[0];
+const fmtDate = ds => new Date(ds+"T00:00:00").toLocaleDateString("en-IN",{weekday:"long",day:"numeric",month:"short",year:"numeric"});
+const fmtTime = ts => new Date(ts).toLocaleString("en-IN",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});
+
+let profileId = null;
+let tasks     = {};
+let view      = "today";
+let openCards = new Set();
+
+// ── Flash ─────────────────────────────────────────────────────────────────────
+let flashTimer;
+function flash(msg, err=false) {
+  const el = document.getElementById("flash");
+  el.textContent = msg; el.style.display = "block";
+  el.style.background = err ? "#c0392b" : "#2e9e5b";
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => { el.style.display="none"; }, 3000);
+}
+
+// ── Firebase ──────────────────────────────────────────────────────────────────
+async function loadTasks() {
+  try {
+    const snap = await getDocs(collection(db,"tasks"));
+    tasks = {};
+    snap.forEach(d => { tasks[d.id] = d.data(); });
+    render();
+  } catch(e) { flash("Load error: "+e.message, true); }
+}
+
+async function saveTask(id, task) {
+  const safe = { ...task, notes: (task.notes||[]).map(n=>({...n,images:[]})) };
+  try { await setDoc(doc(db,"tasks",id), safe); }
+  catch(e) { flash("Save error: "+e.message, true); }
+}
+
+async function removeTask(id) {
+  try { await deleteDoc(doc(db,"tasks",id)); }
+  catch(e) { flash("Delete error: "+e.message, true); }
+}
+
+// ── Render ────────────────────────────────────────────────────────────────────
+function render() {
+  document.getElementById("root").innerHTML = profileId ? renderApp() : renderLogin();
+}
+
+function renderLogin() {
+  return `
+  <div style="min-height:100vh;background:#1a1a1a;display:flex;align-items:center;justify-content:center">
+    <div style="background:#fff;border-radius:16px;padding:28px 24px;width:90%;max-width:340px;text-align:center;box-shadow:0 8px 40px rgba(0,0,0,.35)">
+      <div style="font-size:38px;margin-bottom:6px">🍞</div>
+      <h1 style="font-size:20px;font-weight:800;margin-bottom:2px">Kitchen Coordination</h1>
+      <p style="font-size:12px;color:#aaa;margin-bottom:6px">Pooja Bakery — Daily Board</p>
+      <p style="font-size:12px;color:#2e9e5b;margin-bottom:16px">☁️ Firebase Connected</p>
+      <p style="font-size:13px;font-weight:600;color:#555;margin-bottom:12px">Who are you?</p>
+      ${PROFILES.map(p=>`
+        <button onclick="selectProfile('${p.id}')"
+          style="display:flex;align-items:center;gap:12px;width:100%;padding:12px 15px;border-radius:10px;border:2px solid ${p.color};background:${p.bg};color:${p.color};margin-bottom:9px;text-align:left;font-size:13px">
+          <span style="font-size:24px">${p.icon}</span>
+          <span><strong>${p.name}</strong><br><small style="opacity:.75">${p.role}</small></span>
+        </button>`).join("")}
+    </div>
+  </div>`;
+}
+
+function renderApp() {
+  const p           = prof(profileId);
+  const isCommander = p.isCommander;
+  const mine        = Object.values(tasks).filter(t => isCommander || t.assignedTo === profileId);
+
+  const byDate = {};
+  mine.forEach(t => { if(!byDate[t.date]) byDate[t.date]=[]; byDate[t.date].push(t); });
+  const dates   = Object.keys(byDate).sort((a,b)=>b.localeCompare(a));
+  const display = view==="today" ? dates.filter(d=>d>=TODAY).sort() : dates;
+
+  return `
+  <div style="min-height:100vh">
+    <!-- Header -->
+    <div style="background:${p.color};color:#fff;padding:13px 18px;display:flex;justify-content:space-between;align-items:center">
+      <div style="display:flex;gap:10px;align-items:center">
+        <span style="font-size:22px">🍞</span>
+        <div>
+          <div style="font-weight:700;font-size:16px">Kitchen Coordination</div>
+          <div style="font-size:11px;color:rgba(255,255,255,.65)">Pooja Bakery Daily Board</div>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end">
+        <span style="font-size:11px;color:rgba(255,255,255,.7)">☁️</span>
+        <span style="padding:3px 10px;border-radius:20px;font-size:11px;font-weight:600;background:rgba(255,255,255,.2)">${p.icon} ${p.name}</span>
+        <button onclick="selectProfile(null)" style="background:none;border:1px solid rgba(255,255,255,.4);color:#fff;padding:3px 9px;border-radius:6px;font-size:11px">Switch</button>
+      </div>
+    </div>
+
+    <!-- Tabs -->
+    <div style="display:flex;border-bottom:2px solid #e0dbd4;background:#fff;padding:0 14px">
+      <button onclick="setView('today')"   style="padding:11px 16px;border:none;background:none;font-size:13px;color:${view==='today'?'#b8732a':'#888'};font-weight:${view==='today'?700:500};border-bottom:2px solid ${view==='today'?'#b8732a':'transparent'};margin-bottom:-2px">📅 Upcoming & Today</button>
+      <button onclick="setView('history')" style="padding:11px 16px;border:none;background:none;font-size:13px;color:${view==='history'?'#b8732a':'#888'};font-weight:${view==='history'?700:500};border-bottom:2px solid ${view==='history'?'#b8732a':'transparent'};margin-bottom:-2px">📋 All History</button>
+      <button onclick="loadTasks()"        style="padding:11px 16px;border:none;background:none;font-size:18px;margin-left:auto">🔄</button>
+    </div>
+
+    <!-- Content -->
+    <div style="max-width:780px;margin:0 auto;padding:16px 14px">
+
+      ${isCommander ? `
+      <div style="background:#fff;border-radius:10px;padding:14px;margin-bottom:14px;box-shadow:0 1px 4px rgba(0,0,0,.08)">
+        <div style="font-weight:700;font-size:13px;margin-bottom:10px;color:#444">➕ Assign New Task</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <input id="ni" placeholder="Task or R&D assignment..." onkeydown="if(event.key==='Enter')addTask()"
+            style="flex:1;min-width:150px;padding:8px 11px;border:1px solid #ddd;border-radius:7px;font-size:13px;outline:none" />
+          <select id="na" style="padding:8px 11px;border:1px solid #ddd;border-radius:7px;font-size:13px;outline:none;background:#fff">
+            ${PROFILES.filter(x=>!x.isCommander).map(x=>`<option value="${x.id}">${x.icon} ${x.name}</option>`).join("")}
+          </select>
+          <input id="nd" type="date" value="${TODAY}" style="padding:8px 11px;border:1px solid #ddd;border-radius:7px;font-size:13px;outline:none" />
+          <button onclick="addTask()" style="background:#b8732a;color:#fff;border:none;padding:8px 18px;border-radius:7px;font-weight:700;font-size:13px">Add</button>
+        </div>
+      </div>
+      <div style="background:#fff8ec;border:1px solid #f0d49a;border-radius:8px;padding:9px 13px;font-size:12px;color:#7a5a20;margin-bottom:14px">
+        💡 <strong>Reminder:</strong> Assign tomorrow's tasks each evening so the team sees them first thing.
+      </div>` : ""}
+
+      ${display.length===0 ? `<div style="text-align:center;color:#aaa;padding:40px 20px;font-size:14px">${isCommander?"No tasks yet — add one above!":"No tasks assigned to you yet."}</div>` : ""}
+
+      ${display.map(date => {
+        const isToday  = date===TODAY, isFuture = date>TODAY;
+        const label = isToday?"Today":isFuture?"Upcoming":"Past";
+        const lc    = isToday?"#2e9e5b":isFuture?"#2a7fc1":"#999";
+        return `
+        <div style="margin-bottom:24px">
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
+            <span style="font-weight:700;font-size:13px;color:#444">${fmtDate(date)}</span>
+            <span style="font-size:11px;border:1px solid ${lc};border-radius:12px;padding:2px 8px;font-weight:600;color:${lc}">${label}</span>
+          </div>
+          ${byDate[date].sort((a,b)=>a.createdAt.localeCompare(b.createdAt)).map(t=>renderCard(t,isCommander)).join("")}
+        </div>`;
+      }).join("")}
+    </div>
+  </div>`;
+}
+
+function renderCard(task, isCommander) {
+  const s    = stat(task.status);
+  const ap   = prof(task.assignedTo);
+  const bp   = prof(task.assignedBy);
+  const notes = task.notes || [];
+  const last  = notes.length ? notes[notes.length-1] : null;
+  const lp    = last ? prof(last.author) : null;
+  const open  = openCards.has(task.id);
+
+  return `
+  <div style="background:#fff;border-radius:9px;padding:13px;margin-bottom:9px;box-shadow:0 1px 3px rgba(0,0,0,.07);border-left:4px solid ${s.color}">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+      <div style="flex:1;min-width:0">
+        <div style="font-weight:600;font-size:14px;line-height:1.4">${task.title}</div>
+        <div style="font-size:11px;color:#999;margin-top:3px">For: ${ap.icon} ${ap.name} · By: ${bp.icon} ${bp.name}</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+        <span style="font-size:11px;padding:2px 8px;border-radius:12px;font-weight:700;background:${s.bg};color:${s.color};white-space:nowrap">${s.label}</span>
+        ${isCommander?`<button onclick="doDelete('${task.id}')" style="background:none;border:none;font-size:14px;opacity:.55;padding:2px">🗑</button>`:""}
+        <button onclick="toggleOpen('${task.id}')" style="background:#f0f0f0;border:none;padding:3px 10px;border-radius:6px;font-size:12px;font-weight:600;color:#444">${open?"Close":"Open"}</button>
+      </div>
+    </div>
+
+    ${last&&!open?`
+    <div style="margin-top:8px;border-top:1px solid #f5f5f5;padding-top:7px;font-size:12px;color:#666;line-height:1.4">
+      <span style="font-weight:700;color:${lp.color}">${lp.icon} ${lp.name}:</span> ${last.text}
+    </div>`:""}
+
+    ${open?`
+    <div style="margin-top:12px;border-top:1px solid #f0f0f0;padding-top:12px">
+
+      <div style="font-size:11px;font-weight:700;color:#999;margin-bottom:6px;text-transform:uppercase;letter-spacing:.5px">Status</div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px">
+        ${STATUSES.map(x=>`
+          <button onclick="doStatus('${task.id}','${x.value}')"
+            style="padding:5px 12px;border-radius:7px;border:1.5px solid ${task.status===x.value?x.color:'#ddd'};font-size:12px;background:${task.status===x.value?x.bg:'#f8f8f8'};color:${task.status===x.value?x.color:'#555'};font-weight:${task.status===x.value?700:400}">
+            ${x.label}
+          </button>`).join("")}
+      </div>
+
+      ${notes.length?`
+      <div style="font-size:11px;font-weight:700;color:#999;margin-bottom:8px;text-transform:uppercase;letter-spacing:.5px">Updates Thread</div>
+      <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px">
+        ${notes.map(n=>{
+          const np=prof(n.author);
+          return `
+          <div style="background:#f9f9f9;border-radius:7px;padding:9px 11px;border-left:3px solid ${np.color}">
+            <div style="display:flex;justify-content:space-between;margin-bottom:3px">
+              <span style="font-weight:700;font-size:12px;color:${np.color}">${np.icon} ${np.name}</span>
+              <span style="font-size:11px;color:#bbb">${fmtTime(n.timestamp)}</span>
+            </div>
+            ${n.text?`<div style="font-size:13px;color:#444;line-height:1.5">${n.text}</div>`:""}
+            ${(n.images||[]).length?`<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${n.images.map(img=>`<img src="${img}" style="width:72px;height:72px;object-fit:cover;border-radius:6px;border:1px solid #ddd;cursor:pointer" onclick="window.open('${img}')" />`).join("")}</div>`:""}
+          </div>`;
+        }).join("")}
+      </div>`:""}
+
+      <div style="font-size:11px;font-weight:700;color:#999;margin-bottom:6px;text-transform:uppercase;letter-spacing:.5px">Add Update</div>
+      <textarea id="nt_${task.id}" rows="3" placeholder="Write your update, findings, or instructions..."
+        style="width:100%;padding:8px 10px;border:1px solid #ddd;border-radius:7px;font-size:13px;resize:vertical;outline:none"></textarea>
+
+      <div style="margin-top:8px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <label style="background:#f0f0f0;border:1px solid #ddd;padding:6px 14px;border-radius:7px;font-size:12px;font-weight:600;color:#555;cursor:pointer">
+          📷 Attach Photos
+          <input type="file" accept="image/*" multiple style="display:none" onchange="attachImages(event,'${task.id}')">
+        </label>
+        <span id="imgcount_${task.id}" style="font-size:12px;color:#888"></span>
+      </div>
+      <div id="imgpreview_${task.id}" style="display:flex;flex-wrap:wrap;gap:7px;margin-top:8px"></div>
+
+      <button onclick="doNote('${task.id}')"
+        style="background:#2e9e5b;color:#fff;border:none;padding:8px 20px;border-radius:7px;font-weight:700;font-size:13px;margin-top:12px;display:block">
+        Post Update
+      </button>
+    </div>`:""}
+  </div>`;
+}
+
+// ── Pending images per card ───────────────────────────────────────────────────
+const pendingImages = {};
+
+window.attachImages = function(e, id) {
+  if (!pendingImages[id]) pendingImages[id] = [];
+  Array.from(e.target.files).forEach(file => {
+    const reader = new FileReader();
+    reader.onload = ev => {
+      pendingImages[id].push(ev.target.result);
+      const cnt = document.getElementById("imgcount_"+id);
+      const pre = document.getElementById("imgpreview_"+id);
+      if (cnt) cnt.textContent = pendingImages[id].length + " photo(s) ready";
+      if (pre) {
+        pre.innerHTML = pendingImages[id].map((img,i) => `
+          <div style="position:relative;display:inline-block">
+            <img src="${img}" style="width:72px;height:72px;object-fit:cover;border-radius:6px;border:1px solid #ddd" />
+            <button onclick="removeImg('${id}',${i})" style="position:absolute;top:-6px;right:-6px;background:#d44a3a;color:#fff;border:none;border-radius:50%;width:18px;height:18px;font-size:10px;cursor:pointer;padding:0;line-height:18px">✕</button>
+          </div>`).join("");
+      }
+    };
+    reader.readAsDataURL(file);
+  });
+};
+
+window.removeImg = function(id, idx) {
+  if (pendingImages[id]) pendingImages[id].splice(idx,1);
+  const cnt = document.getElementById("imgcount_"+id);
+  const pre = document.getElementById("imgpreview_"+id);
+  if (cnt) cnt.textContent = pendingImages[id].length ? pendingImages[id].length+" photo(s) ready" : "";
+  if (pre) pre.innerHTML = (pendingImages[id]||[]).map((img,i)=>`
+    <div style="position:relative;display:inline-block">
+      <img src="${img}" style="width:72px;height:72px;object-fit:cover;border-radius:6px;border:1px solid #ddd" />
+      <button onclick="removeImg('${id}',${i})" style="position:absolute;top:-6px;right:-6px;background:#d44a3a;color:#fff;border:none;border-radius:50%;width:18px;height:18px;font-size:10px;cursor:pointer;padding:0;line-height:18px">✕</button>
+    </div>`).join("");
+};
+
+// ── Actions ───────────────────────────────────────────────────────────────────
+window.selectProfile = id => { profileId=id; render(); if(id) loadTasks(); };
+window.setView       = v  => { view=v; render(); };
+window.toggleOpen    = id => { openCards.has(id)?openCards.delete(id):openCards.add(id); render(); };
+
+window.addTask = async function() {
+  const title = document.getElementById("ni")?.value.trim();
+  const to    = document.getElementById("na")?.value || "chef";
+  const date  = document.getElementById("nd")?.value || TODAY;
+  if (!title) return;
+  const id   = "t"+Date.now();
+  const task = { id, date, title, assignedTo:to, assignedBy:profileId, status:"pending", notes:[], createdAt:new Date().toISOString() };
+  tasks[id] = task;
+  render();
+  await saveTask(id, task);
+  flash("✓ Task added!");
+};
+
+window.doStatus = async function(id, status) {
+  if (!tasks[id]) return;
+  tasks[id] = { ...tasks[id], status };
+  render();
+  await saveTask(id, tasks[id]);
+  flash("✓ Status updated!");
+};
+
+window.doNote = async function(id) {
+  const text   = document.getElementById("nt_"+id)?.value.trim();
+  const images = pendingImages[id] || [];
+  if (!text && images.length===0) return;
+  const note = { author:profileId, text, images, timestamp:new Date().toISOString() };
+  tasks[id]  = { ...tasks[id], notes:[...(tasks[id].notes||[]), note] };
+  delete pendingImages[id];
+  render();
+  await saveTask(id, tasks[id]);
+  flash("✓ Update posted!");
+};
+
+window.doDelete = async function(id) {
+  delete tasks[id];
+  openCards.delete(id);
+  render();
+  await removeTask(id);
+};
+
+// ── Boot ──────────────────────────────────────────────────────────────────────
+render();
+</script>
+</body>
+</html>
